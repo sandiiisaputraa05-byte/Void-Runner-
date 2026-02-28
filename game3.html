@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, orientation=landscape">
+    <title>VOID RUNNER - NO REFRESH EDITION</title>
+    <style>
+        body { background: #000; margin: 0; overflow: hidden; font-family: 'Courier New', monospace; color: #0ff; user-select: none; touch-action: none; }
+        #ui { position: absolute; width: 100%; top: 15px; text-align: center; font-size: 18px; pointer-events: none; z-index: 50; display: flex; justify-content: space-around; }
+        
+        .overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: flex; justify-content: center; align-items: center; background: rgba(0,0,0,0.85); z-index: 100; backdrop-filter: blur(8px); }
+        .panel { background: rgba(5, 5, 15, 0.95); padding: 30px; border: 2px solid #0ff; box-shadow: 0 0 40px rgba(0,255,255,0.3); border-radius: 10px; text-align: center; min-width: 300px; }
+        
+        h1 { font-size: 32px; margin: 0; letter-spacing: 5px; text-shadow: 0 0 15px #0ff; }
+        .btn { display: block; width: 100%; padding: 12px; margin-top: 15px; background: transparent; color: #0ff; border: 1px solid #0ff; font-weight: bold; cursor: pointer; font-family: inherit; transition: 0.2s; }
+        .btn:hover { background: #0ff; color: #000; box-shadow: 0 0 20px #0ff; }
+        
+        canvas { display: block; width: 100vw; height: 100vh; }
+        #rotate-notice { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #000; z-index: 999; justify-content: center; align-items: center; flex-direction: column; text-align: center; }
+        @media orientation: portrait { #rotate-notice { display: flex; } }
+    </style>
+</head>
+<body onmousedown="handleJump()" onkeydown="if(event.code=='Space') handleJump()">
+
+    <div id="rotate-notice"><h1>🔄</h1><p>Gunakan Landscape!</p></div>
+    
+    <div id="ui">
+        <div>JARAK: <span id="score">0</span>m</div>
+        <div style="color: #f1c40f;">TERTINGGI: <span id="best">0</span>m</div>
+    </div>
+
+    <div id="start-overlay" class="overlay">
+        <div class="panel">
+            <h1>VOID RUNNER</h1>
+            <p style="font-size: 10px; color: #f0f; margin-top: 10px;">NEON ENGINE ACTIVE</p>
+            <button class="btn" onclick="initGame()">MULAI MISI</button>
+        </div>
+    </div>
+
+    <div id="game-over-overlay" class="overlay" style="display:none">
+        <div class="panel">
+            <h1 style="color: #f00;">CRASHED!</h1>
+            <p id="final-stats" style="margin: 20px 0; color: #fff;"></p>
+            <button class="btn" onclick="initGame()">REBOOT SYSTEM</button>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        
+        let player, platforms, gameActive = false, score = 0, frame = 0;
+        let bestScore = localStorage.getItem('voidRunnerBest') || 0;
+        document.getElementById("best").innerText = bestScore;
+
+        // --- CYBERPUNK SYNTH ENGINE ---
+        let audioCtx, masterGain;
+        function initMusic() {
+            if (audioCtx) return;
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            masterGain = audioCtx.createGain();
+            masterGain.connect(audioCtx.destination);
+            masterGain.gain.value = 0.15;
+
+            // Loop Bass Otomatis
+            setInterval(() => {
+                if (gameActive) {
+                    playSynthPulse(110, 0.1); 
+                    setTimeout(() => playSynthPulse(73.42, 0.1), 250); 
+                }
+            }, 500);
+        }
+
+        function playSynthPulse(freq, dur) {
+            const osc = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            g.gain.setValueAtTime(0.1, audioCtx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+            osc.connect(g);
+            g.connect(masterGain);
+            osc.start();
+            osc.stop(audioCtx.currentTime + dur);
+        }
+
+        function playJumpSound() {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            osc.frequency.setValueAtTime(200, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(800, audioCtx.currentTime + 0.1);
+            g.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            g.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.2);
+            osc.connect(g);
+            g.connect(masterGain);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.2);
+        }
+
+        // --- GAME SYSTEM ---
+        function initGame() {
+            initMusic(); // Hanya jalan sekali
+            document.getElementById("start-overlay").style.display = "none";
+            document.getElementById("game-over-overlay").style.display = "none";
+            
+            // Reset Data
+            player = { x: 150, y: 0, w: 25, h: 25, dy: 0, jumps: 0, trail: [] };
+            platforms = [{ x: 0, y: canvas.height * 0.7, w: canvas.width * 0.8, h: 20 }];
+            player.y = platforms[0].y - player.h;
+            
+            score = 0; frame = 0; gameActive = true;
+            resize();
+            if(frame === 0) update(); // Pastikan loop hanya jalan satu kali
+        }
+
+        function handleJump() {
+            if (!gameActive) return;
+            if (player.jumps < 2) {
+                player.dy = -12.5;
+                player.jumps++;
+                playJumpSound();
+            }
+        }
+
+        function update() {
+            if (!gameActive) return;
+            frame++;
+            score = Math.floor(frame / 10);
+            document.getElementById("score").innerText = score;
+
+            let speed = 7.5 + (score / 120);
+            player.dy += 0.65;
+            player.y += player.dy;
+
+            // Trail
+            player.trail.push({x: player.x, y: player.y});
+            if(player.trail.length > 5) player.trail.shift();
+
+            // Spawn Logic
+            let last = platforms[platforms.length - 1];
+            if (last.x + last.w < canvas.width + 400) {
+                let gap = 120 + (Math.random() * 100) + (speed * 5);
+                let nextY = Math.max(200, Math.min(canvas.height - 150, last.y + (Math.random() - 0.5) * 300));
+                platforms.push({ x: last.x + last.w + gap, y: nextY, w: 200 + Math.random() * 150, h: 20 });
+            }
+
+            // Gerakan & Tabrakan
+            for (let i = platforms.length - 1; i >= 0; i--) {
+                let p = platforms[i];
+                p.x -= speed;
+
+                if (player.x + player.w > p.x && player.x < p.x + p.w &&
+                    player.y + player.h >= p.y && player.y + player.h <= p.y + p.h + player.dy) {
+                    if(player.dy > 0) {
+                        player.y = p.y - player.h;
+                        player.dy = 0;
+                        player.jumps = 0;
+                    }
+                }
+                if (p.x + p.w < -100) platforms.splice(i, 1);
+            }
+
+            if (player.y > canvas.height + 50) endGame();
+            
+            draw();
+            if(gameActive) requestAnimationFrame(update);
+        }
+
+        function draw() {
+            ctx.fillStyle = "#000008"; 
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Grid Parallax
+            ctx.strokeStyle = "rgba(0, 255, 255, 0.05)";
+            for(let i=0; i<canvas.width; i+=100) {
+                ctx.beginPath(); ctx.moveTo(i-(frame%100),0); ctx.lineTo(i-(frame%100),canvas.height); ctx.stroke();
+            }
+
+            // Platforms
+            platforms.forEach(p => {
+                ctx.shadowBlur = 15; ctx.shadowColor = "#f0f";
+                ctx.fillStyle = "#606"; ctx.fillRect(p.x, p.y, p.w, p.h);
+                ctx.fillStyle = "#fff"; ctx.fillRect(p.x, p.y, p.w, 3);
+            });
+
+            // Player
+            player.trail.forEach((t, i) => {
+                ctx.fillStyle = `rgba(0, 255, 255, ${i * 0.1})`;
+                ctx.fillRect(t.x, t.y, player.w, player.h);
+            });
+            ctx.shadowBlur = 20; ctx.shadowColor = "#0ff";
+            ctx.fillStyle = "#0ff";
+            ctx.fillRect(player.x, player.y, player.w, player.h);
+            ctx.shadowBlur = 0;
+        }
+
+        function endGame() {
+            gameActive = false;
+            if (score > bestScore) {
+                bestScore = score;
+                localStorage.setItem('voidRunnerBest', bestScore);
+                document.getElementById("best").innerText = bestScore;
+            }
+            document.getElementById("final-stats").innerText = `JARAK TERAKHIR: ${score}m | TERBAIK: ${bestScore}m`;
+            document.getElementById("game-over-overlay").style.display = "flex";
+        }
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.onresize = resize;
+        resize();
+    </script>
+</body>
+</html>
